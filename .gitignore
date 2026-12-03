@@ -1,0 +1,11 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+image-bank
+.wrangler
+*.local
+.DS_Store
+playwright-report
+test-results

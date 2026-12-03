@@ -1,0 +1,12 @@
+name = "ducktone-planner"
+compatibility_date = "2026-11-30"
+pages_build_output_dir = "dist"
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+
+[observability.traces]
+enabled = true
