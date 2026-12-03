@@ -64,6 +64,24 @@ describe('board store', () => {
     expect(useBoard.getState().signalOrder).toEqual([id])
   })
 
+  it('seleciona vários, agrupa, espaça e trava', () => {
+    const a = useBoard.getState().addGear(pedal, { x: 1, y: 1 })
+    const b = useBoard.getState().addGear({ ...pedal, name: 'TU-3' }, { x: 6, y: 1 })
+    const c = useBoard.getState().addGear({ ...pedal, name: 'DD-3' }, { x: 12, y: 1 })
+    useBoard.getState().selectMany([a, b, c])
+    expect(useBoard.getState().selectedIds).toEqual([a, b, c])
+    useBoard.getState().toggleGroup()
+    expect(useBoard.getState().items.every((item) => item.groupId)).toBe(true)
+    useBoard.getState().select(a)
+    expect(useBoard.getState().selectedIds).toHaveLength(3)
+    useBoard.getState().distributeSelected()
+    const xs = useBoard.getState().items.map((item) => item.x)
+    expect(xs[1]).toBeGreaterThan(xs[0])
+    useBoard.getState().toggleLock()
+    useBoard.getState().nudgeSelected(1, 0)
+    expect(useBoard.getState().items[0].x).toBe(xs[0])
+  })
+
   it('não grava histórico ao selecionar', () => {
     const id = useBoard.getState().addGear(pedal, { x: 1, y: 1 })
     const past = useBoard.temporal.getState().pastStates.length

@@ -1,6 +1,7 @@
 import { temporal } from 'zundo'
 import { create } from 'zustand'
 import { orderedChainIds } from '../lib/chain'
+import { aabb } from '../lib/geometry'
 
 export type ItemKind = 'pedal' | 'board' | 'custom'
 
@@ -17,6 +18,9 @@ export type SceneItem = {
   rotation: number
   z: number
   color?: string
+  flipX?: boolean
+  locked?: boolean
+  groupId?: string
 }
 
 export type BoardSnapshot = {
@@ -44,16 +48,34 @@ type HistorySlice = {
 
 type BoardState = BoardSnapshot & {
   selectedId: string | null
-  select: (id: string | null) => void
+  selectedIds: string[]
+  lastNudgeAt: number
+  select: (id: string | null, additive?: boolean) => void
+  selectMany: (ids: string[], additive?: boolean) => void
+  selectAll: () => void
   setProjectName: (name: string) => void
   setShowCables: (value: boolean) => void
   addGear: (gear: GearInput, at: { x: number; y: number }) => string
   moveItem: (id: string, x: number, y: number) => void
+  moveBy: (ids: string[], dx: number, dy: number) => void
+  nudgeSelected: (dx: number, dy: number) => void
   rotateItem: (id: string) => void
+  rotateSelected: () => void
+  flipSelected: () => void
   duplicateItem: (id: string) => string | null
+  duplicateSelected: () => void
   deleteItem: (id: string) => void
+  deleteSelected: () => void
   bringForward: (id: string) => void
   sendBackward: (id: string) => void
+  bringToFront: () => void
+  sendToBack: () => void
+  toggleLock: () => void
+  toggleGroup: () => void
+  distributeSelected: () => void
+  spaceSelected: (gap: number) => void
+  replaceItem: (id: string, gear: GearInput) => void
+  updateItem: (id: string, patch: Partial<Pick<SceneItem, 'name' | 'brand' | 'width' | 'height' | 'color'>>) => void
   moveInChain: (id: string, direction: -1 | 1) => void
   hydrate: (snapshot: BoardSnapshot) => void
   clearBoard: () => void
@@ -97,7 +119,32 @@ export const useBoard = create<BoardState>()(
       signalOrder: [],
       showCables: false,
       selectedId: null,
-      select: (id) => set({ selectedId: id }),
+      selectedIds: [],
+      lastNudgeAt: 0,
+      select: (id, additive = false) => {
+        if (!id) {
+          set({ selectedId: null, selectedIds: [] })
+          return
+        }
+        const ids = mates(get().items, [id])
+        if (!additive) {
+          set({ selectedId: id, selectedIds: ids })
+          return
+        }
+        const current = get().selectedIds
+        const allIn = ids.every((entry) => current.includes(entry))
+        const next = allIn ? current.filter((entry) => !ids.includes(entry)) : [...new Set([...current, ...ids])]
+        set({ selectedIds: next, selectedId: next.at(-1) ?? null })
+      },
+      selectMany: (ids, additive = false) => {
+        const all = mates(get().items, ids)
+        const next = additive ? [...new Set([...get().selectedIds, ...all])] : all
+        set({ selectedIds: next, selectedId: next.at(-1) ?? null })
+      },
+      selectAll: () => {
+        const ids = get().items.map((item) => item.id)
+        set({ selectedIds: ids, selectedId: ids.at(-1) ?? null })
+      },
       setProjectName: (name) => set({ projectName: name.trim().slice(0, 80) || EMPTY_NAME }),
       setShowCables: (value) => set({ showCables: value }),
       addGear: (gear, at) => {
@@ -125,20 +172,65 @@ export const useBoard = create<BoardState>()(
           items: merged,
           signalOrder: orderedChainIds(merged, get().signalOrder),
           selectedId: id,
+          selectedIds: [id],
         })
         return id
       },
       moveItem: (id, x, y) => {
+        const item = get().items.find((entry) => entry.id === id)
+        if (!item || item.locked) return
         set({
-          items: get().items.map((item) =>
-            item.id === id ? { ...item, x: clampPos(x), y: clampPos(y) } : item,
+          items: get().items.map((entry) =>
+            entry.id === id ? { ...entry, x: clampPos(x), y: clampPos(y) } : entry,
           ),
         })
+      },
+      moveBy: (ids, dx, dy) => {
+        const chosen = new Set(ids)
+        set({
+          items: get().items.map((item) =>
+            chosen.has(item.id) && !item.locked
+              ? { ...item, x: clampPos(item.x + dx), y: clampPos(item.y + dy) }
+              : item,
+          ),
+        })
+      },
+      nudgeSelected: (dx, dy) => {
+        const now = Date.now()
+        const burst = now - get().lastNudgeAt < 600
+        const apply = () =>
+          set({
+            lastNudgeAt: now,
+            items: get().items.map((item) =>
+              get().selectedIds.includes(item.id) && !item.locked
+                ? { ...item, x: clampPos(item.x + dx), y: clampPos(item.y + dy) }
+                : item,
+            ),
+          })
+        if (burst) useBoard.temporal.getState().pause()
+        apply()
+        if (burst) useBoard.temporal.getState().resume()
       },
       rotateItem: (id) => {
         set({
           items: get().items.map((item) =>
-            item.id === id ? { ...item, rotation: (item.rotation + 90) % 360 } : item,
+            item.id === id && !item.locked ? { ...item, rotation: (item.rotation + 90) % 360 } : item,
+          ),
+        })
+      },
+      rotateSelected: () => {
+        const ids = new Set(get().selectedIds)
+        set({
+          items: get().items.map((item) =>
+            ids.has(item.id) && !item.locked ? { ...item, rotation: (item.rotation + 90) % 360 } : item,
+          ),
+        })
+      },
+      flipSelected: () => {
+        const ids = new Set(get().selectedIds)
+        set({
+          items: get().items.map((item) =>
+            ids.has(item.id) && !item.locked ? { ...item, flipX: !item.flipX } : item,
           ),
         })
       },
@@ -160,15 +252,49 @@ export const useBoard = create<BoardState>()(
           items: merged,
           signalOrder: orderedChainIds(merged, order),
           selectedId: copyId,
+          selectedIds: [copyId],
         })
         return copyId
       },
+      duplicateSelected: () => {
+        const picked = get().items.filter((item) => get().selectedIds.includes(item.id) && item.kind !== 'board')
+        if (!picked.length) return
+        const maxZ = get().items.reduce((max, item) => Math.max(max, item.z), 0)
+        const copies = picked.map((item, index) => ({
+          ...item,
+          id: crypto.randomUUID(),
+          x: clampPos(item.x + 0.6),
+          y: clampPos(item.y + 0.45),
+          z: maxZ + 1 + index,
+          locked: false,
+          groupId: undefined,
+        }))
+        const merged = [...get().items, ...copies]
+        set({
+          items: merged,
+          signalOrder: orderedChainIds(merged, [...get().signalOrder, ...copies.map((item) => item.id)]),
+          selectedId: copies.at(-1)?.id ?? null,
+          selectedIds: copies.map((item) => item.id),
+        })
+      },
       deleteItem: (id) => {
         const items = get().items.filter((item) => item.id !== id)
+        const selectedIds = get().selectedIds.filter((entry) => entry !== id)
         set({
           items,
           signalOrder: orderedChainIds(items, get().signalOrder),
-          selectedId: get().selectedId === id ? null : get().selectedId,
+          selectedIds,
+          selectedId: selectedIds.at(-1) ?? null,
+        })
+      },
+      deleteSelected: () => {
+        const drop = new Set(get().selectedIds)
+        const items = get().items.filter((item) => !drop.has(item.id))
+        set({
+          items,
+          signalOrder: orderedChainIds(items, get().signalOrder),
+          selectedId: null,
+          selectedIds: [],
         })
       },
       bringForward: (id) => {
@@ -184,6 +310,121 @@ export const useBoard = create<BoardState>()(
         const minZ = pedals.reduce((min, item) => Math.min(min, item.z), 1)
         set({
           items: items.map((item) => (item.id === id && item.kind !== 'board' ? { ...item, z: minZ - 1 } : item)),
+        })
+      },
+      bringToFront: () => {
+        const ids = new Set(get().selectedIds)
+        const rest = get().items.filter((item) => !ids.has(item.id))
+        const picked = get().items.filter((item) => ids.has(item.id) && item.kind !== 'board')
+        const boards = get().items.filter((item) => ids.has(item.id) && item.kind === 'board')
+        set({ items: [...boards, ...rest.filter((item) => item.kind !== 'board' || !ids.has(item.id)), ...picked].map((item, index) => ({ ...item, z: item.kind === 'board' ? 0 : index + 1 })) })
+      },
+      sendToBack: () => {
+        const ids = new Set(get().selectedIds)
+        const picked = get().items.filter((item) => ids.has(item.id) && item.kind !== 'board')
+        const rest = get().items.filter((item) => !ids.has(item.id))
+        set({ items: [...get().items.filter((item) => item.kind === 'board'), ...picked, ...rest.filter((item) => item.kind !== 'board')].map((item, index) => ({ ...item, z: item.kind === 'board' ? 0 : index + 1 })) })
+      },
+      toggleLock: () => {
+        const ids = new Set(get().selectedIds)
+        const picked = get().items.filter((item) => ids.has(item.id))
+        if (!picked.length) return
+        const lock = !picked.every((item) => item.locked)
+        set({ items: get().items.map((item) => (ids.has(item.id) ? { ...item, locked: lock } : item)) })
+      },
+      toggleGroup: () => {
+        const ids = new Set(get().selectedIds)
+        const picked = get().items.filter((item) => ids.has(item.id))
+        if (picked.length < 2) return
+        const grouped = picked.every((item) => item.groupId && item.groupId === picked[0].groupId)
+        const groupId = crypto.randomUUID()
+        set({
+          items: get().items.map((item) => {
+            if (!ids.has(item.id)) return item
+            if (grouped) {
+              const { groupId: _drop, ...rest } = item
+              return rest
+            }
+            return { ...item, groupId }
+          }),
+        })
+      },
+      distributeSelected: () => {
+        const picked = get().items.filter((item) => get().selectedIds.includes(item.id) && !item.locked)
+        if (picked.length < 3) return
+        const sorted = picked.map((item) => ({ item, box: aabb(item) })).sort((a, b) => a.box.x - b.box.x)
+        const first = sorted[0].box.x
+        const last = sorted[sorted.length - 1].box.x + sorted[sorted.length - 1].box.w
+        const widths = sorted.reduce((sum, entry) => sum + entry.box.w, 0)
+        const gap = (last - first - widths) / (sorted.length - 1)
+        const shift = new Map<string, number>()
+        let cursor = first
+        for (const entry of sorted) {
+          shift.set(entry.item.id, cursor - entry.box.x)
+          cursor += entry.box.w + gap
+        }
+        set({
+          items: get().items.map((item) => (shift.has(item.id) ? { ...item, x: clampPos(item.x + (shift.get(item.id) ?? 0)) } : item)),
+        })
+      },
+      spaceSelected: (gap) => {
+        const picked = get().items.filter((item) => get().selectedIds.includes(item.id) && !item.locked)
+        if (picked.length < 2 || gap < 0) return
+        const sorted = picked.map((item) => ({ item, box: aabb(item) })).sort((a, b) => a.box.x - b.box.x)
+        const shift = new Map<string, number>()
+        let cursor = sorted[0].box.x
+        for (const entry of sorted) {
+          shift.set(entry.item.id, cursor - entry.box.x)
+          cursor += entry.box.w + gap
+        }
+        set({
+          items: get().items.map((item) => (shift.has(item.id) ? { ...item, x: clampPos(item.x + (shift.get(item.id) ?? 0)) } : item)),
+        })
+      },
+      replaceItem: (id, gear) => {
+        const old = get().items.find((item) => item.id === id)
+        if (!old || old.locked) return
+        const cx = old.x + old.width / 2
+        const cy = old.y + old.height / 2
+        set({
+          items: get().items.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  kind: gear.kind,
+                  image: gear.image,
+                  brand: gear.brand,
+                  name: gear.name,
+                  width: gear.width,
+                  height: gear.height,
+                  color: gear.color,
+                  x: clampPos(cx - gear.width / 2),
+                  y: clampPos(cy - gear.height / 2),
+                }
+              : item,
+          ),
+        })
+      },
+      updateItem: (id, patch) => {
+        const old = get().items.find((item) => item.id === id)
+        if (!old || old.locked) return
+        const width = patch.width ?? old.width
+        const height = patch.height ?? old.height
+        const cx = old.x + old.width / 2
+        const cy = old.y + old.height / 2
+        set({
+          items: get().items.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  ...patch,
+                  width,
+                  height,
+                  x: clampPos(cx - width / 2),
+                  y: clampPos(cy - height / 2),
+                }
+              : item,
+          ),
         })
       },
       moveInChain: (id, direction) => {
@@ -205,6 +446,7 @@ export const useBoard = create<BoardState>()(
           signalOrder: orderedChainIds(items, snapshot.signalOrder ?? []),
           showCables: Boolean(snapshot.showCables),
           selectedId: null,
+          selectedIds: [],
         })
         useBoard.temporal.getState().clear()
         useBoard.temporal.getState().resume()
@@ -216,6 +458,7 @@ export const useBoard = create<BoardState>()(
           signalOrder: [],
           showCables: false,
           selectedId: null,
+          selectedIds: [],
         })
       },
     }),
@@ -226,6 +469,12 @@ export const useBoard = create<BoardState>()(
     },
   ),
 )
+
+function mates(items: SceneItem[], ids: string[]): string[] {
+  const groups = new Set(items.filter((item) => ids.includes(item.id) && item.groupId).map((item) => item.groupId))
+  if (!groups.size) return ids
+  return items.filter((item) => ids.includes(item.id) || (item.groupId && groups.has(item.groupId))).map((item) => item.id)
+}
 
 export function readSnapshot(): BoardSnapshot {
   const state = useBoard.getState()

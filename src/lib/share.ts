@@ -14,6 +14,9 @@ type PackedItem = {
   r: number
   z: number
   c?: string
+  f?: boolean
+  l?: boolean
+  g?: string
 }
 
 type Packed = {
@@ -47,6 +50,9 @@ export function encodeShare(snapshot: BoardSnapshot): string {
       r: item.rotation,
       z: item.z,
       c: item.color,
+      f: item.flipX || undefined,
+      l: item.locked || undefined,
+      g: item.groupId,
     })),
   }
   return compressToEncodedURIComponent(JSON.stringify(packed))
@@ -72,6 +78,9 @@ export function decodeShare(encoded: string): BoardSnapshot | null {
       rotation: normalizeAngle(item.r),
       z: numberOr(item.z, 1),
       color: typeof item.c === 'string' ? item.c : undefined,
+      flipX: item.f ? true : undefined,
+      locked: item.l ? true : undefined,
+      groupId: item.g ? String(item.g) : undefined,
     }))
     return {
       projectName: String(data.name || 'Pedalboard sem nome').slice(0, 80),

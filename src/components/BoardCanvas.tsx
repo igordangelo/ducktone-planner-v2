@@ -22,6 +22,7 @@ export function BoardCanvas({ ready, assets }: { ready: boolean; assets: Catalog
   const signalOrder = useBoard((state) => state.signalOrder)
   const showCables = useBoard((state) => state.showCables)
   const selectedId = useBoard((state) => state.selectedId)
+  const selectedIds = useBoard((state) => state.selectedIds)
   const unit = useUi((state) => state.unit)
   const snap = useUi((state) => state.snap)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -32,7 +33,7 @@ export function BoardCanvas({ ready, assets }: { ready: boolean; assets: Catalog
   unitRef.current = unit
   const snapRef = useRef(snap)
   snapRef.current = snap
-  const [override, setOverride] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [override, setOverride] = useState<{ dx: number; dy: number; ids: string[] } | null>(null)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [failed, setFailed] = useState<Record<string, boolean>>({})
   const didFit = useRef(false)
@@ -99,6 +100,10 @@ export function BoardCanvas({ ready, assets }: { ready: boolean; assets: Catalog
 
   function startPan(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.button !== 0 && event.button !== 1) return
+    if (event.shiftKey) {
+      startMarquee(event)
+      return
+    }
     setMenu(null)
     useBoard.getState().select(null)
     const target = event.currentTarget
@@ -119,35 +124,93 @@ export function BoardCanvas({ ready, assets }: { ready: boolean; assets: Catalog
     target.addEventListener('pointercancel', up)
   }
 
+  function startMarquee(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault()
+    const element = viewportRef.current
+    if (!element) return
+    const startX = event.clientX
+    const startY = event.clientY
+    const box = document.createElement('div')
+    box.className = 'marquee'
+    element.appendChild(box)
+    const move = (ev: PointerEvent) => {
+      const left = Math.min(startX, ev.clientX)
+      const top = Math.min(startY, ev.clientY)
+      box.style.left = `${left - element.getBoundingClientRect().left}px`
+      box.style.top = `${top - element.getBoundingClientRect().top}px`
+      box.style.width = `${Math.abs(ev.clientX - startX)}px`
+      box.style.height = `${Math.abs(ev.clientY - startY)}px`
+    }
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      box.remove()
+      const rect = element.getBoundingClientRect()
+      const view = viewRef.current
+      const x1 = (Math.min(startX, ev.clientX) - rect.left - view.panX) / view.zoom / PPI
+      const y1 = (Math.min(startY, ev.clientY) - rect.top - view.panY) / view.zoom / PPI
+      const x2 = (Math.max(startX, ev.clientX) - rect.left - view.panX) / view.zoom / PPI
+      const y2 = (Math.max(startY, ev.clientY) - rect.top - view.panY) / view.zoom / PPI
+      const hits = useBoard
+        .getState()
+        .items.filter((item) => item.x < x2 && item.x + item.width > x1 && item.y < y2 && item.y + item.height > y1)
+        .map((item) => item.id)
+      if (hits.length) useBoard.getState().selectMany(hits, event.metaKey || event.ctrlKey)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
   function startDrag(event: ReactPointerEvent<HTMLDivElement>, item: SceneItem) {
     if (event.button !== 0) return
     event.stopPropagation()
     setMenu(null)
-    useBoard.getState().select(item.id)
+    if (event.shiftKey || event.metaKey || event.ctrlKey) {
+      useBoard.getState().select(item.id, true)
+      return
+    }
+    if (item.locked) {
+      useBoard.getState().select(item.id)
+      return
+    }
+    if (!useBoard.getState().selectedIds.includes(item.id)) useBoard.getState().select(item.id)
+    const ids = useBoard.getState().selectedIds.filter((id) => {
+      const found = useBoard.getState().items.find((entry) => entry.id === id)
+      return found && !found.locked
+    })
+    const origins = Object.fromEntries(
+      useBoard
+        .getState()
+        .items.filter((entry) => ids.includes(entry.id))
+        .map((entry) => [entry.id, { x: entry.x, y: entry.y }]),
+    )
     const target = event.currentTarget
     target.setPointerCapture(event.pointerId)
     const startX = event.clientX
     const startY = event.clientY
-    const origin = { x: item.x, y: item.y }
     let moved = false
-    let last = origin
+    let delta = { x: 0, y: 0 }
     const move = (ev: PointerEvent) => {
       const zoom = viewRef.current.zoom
       const dx = (ev.clientX - startX) / zoom / PPI
       const dy = (ev.clientY - startY) / zoom / PPI
       if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) moved = true
-      last = {
-        x: snapValue(origin.x + dx, unitRef.current, snapRef.current),
-        y: snapValue(origin.y + dy, unitRef.current, snapRef.current),
-      }
-      setOverride({ id: item.id, ...last })
+      const snapped = snapNear(
+        snapValue(origins[item.id].x + dx, unitRef.current, snapRef.current),
+        snapValue(origins[item.id].y + dy, unitRef.current, snapRef.current),
+        item,
+        useBoard.getState().items,
+        snapRef.current,
+      )
+      delta = { x: snapped.x - origins[item.id].x, y: snapped.y - origins[item.id].y }
+      setOverride({ dx: delta.x, dy: delta.y, ids })
     }
     const up = () => {
       target.removeEventListener('pointermove', move)
       target.removeEventListener('pointerup', up)
       target.removeEventListener('pointercancel', up)
       setOverride(null)
-      if (moved) useBoard.getState().moveItem(item.id, last.x, last.y)
+      if (moved) useBoard.getState().moveBy(ids, delta.x, delta.y)
     }
     target.addEventListener('pointermove', move)
     target.addEventListener('pointerup', up)
@@ -199,13 +262,13 @@ export function BoardCanvas({ ready, assets }: { ready: boolean; assets: Catalog
             return (
               <div
                 key={item.id}
-                className={`piece${item.id === selectedId ? ' selected' : ''}${item.kind === 'board' ? ' board' : ''}${showImage ? '' : ' plate'}`}
+                className={`piece${selectedIds.includes(item.id) ? ' selected' : ''}${item.kind === 'board' ? ' board' : ''}${item.locked ? ' locked' : ''}${showImage ? '' : ' plate'}`}
                 style={{
                   left: shown.x * PPI,
                   top: shown.y * PPI,
                   width: item.width * PPI,
                   height: item.height * PPI,
-                  transform: `rotate(${item.rotation}deg)`,
+                  transform: `rotate(${item.rotation}deg) scaleX(${item.flipX ? -1 : 1})`,
                   zIndex: item.kind === 'board' ? 1 : 20 + (ranks.get(item.id) ?? 0),
                   background: showImage ? undefined : item.color || undefined,
                 }}
@@ -274,12 +337,39 @@ export function BoardCanvas({ ready, assets }: { ready: boolean; assets: Catalog
             <span>{selected.brand ? selected.name : formatSize(selected.width, selected.height, unit)}</span>
             <em>{formatSize(selected.width, selected.height, unit)}</em>
           </div>
-          <button type="button" className="btn" onClick={() => useBoard.getState().rotateItem(selected.id)}>
+          <button type="button" className="btn" onClick={() => useBoard.getState().rotateSelected()}>
             Girar
           </button>
+          <button type="button" className="btn" onClick={() => useBoard.getState().flipSelected()}>
+            Espelhar
+          </button>
+          <button type="button" className="btn" onClick={() => useBoard.getState().toggleLock()}>
+            {selected.locked ? 'Destravar' : 'Travar'}
+          </button>
+          {selectedIds.length > 1 && (
+            <button type="button" className="btn" onClick={() => useBoard.getState().toggleGroup()}>
+              Agrupar
+            </button>
+          )}
+          {selectedIds.length > 2 && (
+            <button type="button" className="btn" onClick={() => useBoard.getState().distributeSelected()}>
+              Espaçar
+            </button>
+          )}
           {selected.kind !== 'board' && (
-            <button type="button" className="btn" onClick={() => useBoard.getState().duplicateItem(selected.id)}>
+            <button type="button" className="btn" onClick={() => useBoard.getState().duplicateSelected()}>
               Duplicar
+            </button>
+          )}
+          {!selected.locked && selected.image && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                useUi.getState().setReplacing(true)
+              }}
+            >
+              Substituir
             </button>
           )}
           {selected.kind !== 'board' && (
@@ -292,7 +382,7 @@ export function BoardCanvas({ ready, assets }: { ready: boolean; assets: Catalog
               Trás
             </button>
           )}
-          <button type="button" className="btn danger" onClick={() => useBoard.getState().deleteItem(selected.id)}>
+          <button type="button" className="btn danger" onClick={() => useBoard.getState().deleteSelected()}>
             Excluir
           </button>
         </div>
@@ -311,8 +401,17 @@ function PieceMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }) 
   }
   return (
     <div className="menu" style={{ left: menu.x, top: menu.y }} role="menu">
-      <button type="button" onClick={() => act(() => useBoard.getState().rotateItem(item.id))}>
+      <button type="button" onClick={() => act(() => useBoard.getState().rotateSelected())}>
         Girar
+      </button>
+      <button type="button" onClick={() => act(() => useBoard.getState().flipSelected())}>
+        Espelhar
+      </button>
+      <button type="button" onClick={() => act(() => useBoard.getState().toggleLock())}>
+        {item.locked ? 'Destravar' : 'Travar'}
+      </button>
+      <button type="button" onClick={() => act(() => useUi.getState().setReplacing(true))}>
+        Substituir
       </button>
       {item.kind !== 'board' && (
         <button type="button" onClick={() => act(() => useBoard.getState().duplicateItem(item.id))}>
@@ -336,9 +435,26 @@ function PieceMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }) 
   )
 }
 
-function visual(item: SceneItem, override: { id: string; x: number; y: number } | null): SceneItem {
-  if (!override || override.id !== item.id) return item
-  return { ...item, x: override.x, y: override.y }
+function snapNear(x: number, y: number, self: SceneItem, items: SceneItem[], enabled: boolean) {
+  if (!enabled) return { x, y }
+  const tol = 0.15
+  let nx = x
+  let ny = y
+  for (const other of items) {
+    if (other.id === self.id) continue
+    for (const edge of [other.x, other.x + other.width, other.x + other.width - self.width]) {
+      if (Math.abs(edge - nx) <= tol) nx = edge
+    }
+    for (const edge of [other.y, other.y + other.height, other.y + other.height - self.height]) {
+      if (Math.abs(edge - ny) <= tol) ny = edge
+    }
+  }
+  return { x: nx, y: ny }
+}
+
+function visual(item: SceneItem, override: { dx: number; dy: number; ids: string[] } | null): SceneItem {
+  if (!override || !override.ids.includes(item.id)) return item
+  return { ...item, x: item.x + override.dx, y: item.y + override.dy }
 }
 
 function cablePath(a: Point, b: Point): string {

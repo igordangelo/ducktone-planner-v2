@@ -88,19 +88,37 @@ export function App() {
         useBoard.temporal.getState().redo()
       } else if (meta && key === 'd') {
         event.preventDefault()
-        const id = useBoard.getState().selectedId
-        if (id) useBoard.getState().duplicateItem(id)
+        useBoard.getState().duplicateSelected()
+      } else if (meta && key === 'a') {
+        event.preventDefault()
+        useBoard.getState().selectAll()
       } else if (event.key === 'Delete' || event.key === 'Backspace') {
-        const id = useBoard.getState().selectedId
-        if (id) useBoard.getState().deleteItem(id)
+        useBoard.getState().deleteSelected()
       } else if (key === 'r') {
-        const id = useBoard.getState().selectedId
-        if (id) useBoard.getState().rotateItem(id)
+        useBoard.getState().rotateSelected()
+      } else if (key === 'l') {
+        useBoard.getState().toggleLock()
+      } else if (key === 'g') {
+        useBoard.getState().toggleGroup()
+      } else if (key === 'f') {
+        useBoard.getState().flipSelected()
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault()
+        const step = event.shiftKey ? 1 : useUi.getState().unit === 'mm' ? 2 / 25.4 : 0.1
+        const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0
+        const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0
+        useBoard.getState().nudgeSelected(dx, dy)
+      } else if (meta && event.key === ']') {
+        useBoard.getState().bringToFront()
+      } else if (meta && event.key === '[') {
+        useBoard.getState().sendToBack()
       } else if (event.key === ']' || event.key === '[') {
         const id = useBoard.getState().selectedId
         if (!id) return
         if (event.key === ']') useBoard.getState().bringForward(id)
         else useBoard.getState().sendBackward(id)
+      } else if (event.key === '1') {
+        getViewBridge()?.fit()
       } else if (event.key === '+' || event.key === '=') getViewBridge()?.zoomBy(1.1)
       else if (event.key === '-' || event.key === '_') getViewBridge()?.zoomBy(1 / 1.1)
       else if (event.key === '0') getViewBridge()?.fit()

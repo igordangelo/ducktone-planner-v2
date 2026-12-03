@@ -13,6 +13,7 @@ type Row = Searchable & { kind: 'pedal' | 'board'; types?: string[] }
 
 export function CatalogPanel({ catalog, error }: { catalog: Catalog | null; error: boolean }) {
   const unit = useUi((state) => state.unit)
+  const replacing = useUi((state) => state.replacing)
   const setCatalogOpen = useUi((state) => state.setCatalogOpen)
   const showToast = useUi((state) => state.showToast)
   const [tab, setTab] = useState<'pedais' | 'boards'>('pedais')
@@ -59,6 +60,14 @@ export function CatalogPanel({ catalog, error }: { catalog: Catalog | null; erro
   )
 
   function place(gear: GearInput) {
+    const replacing = useUi.getState().replacing
+    const selected = useBoard.getState().selectedId
+    if (replacing && selected) {
+      useBoard.getState().replaceItem(selected, gear)
+      useUi.getState().setReplacing(false)
+      if (window.innerWidth < 900) setCatalogOpen(false)
+      return
+    }
     const center = getViewBridge()?.viewportCenterInches() ?? { x: 16, y: 10 }
     const at =
       gear.kind === 'board' && useBoard.getState().items.some((item) => item.kind === 'board')
@@ -144,6 +153,7 @@ export function CatalogPanel({ catalog, error }: { catalog: Catalog | null; erro
           <button type="button" className="gear-row" onClick={() => place(toGear(item))}>
             <Thumb catalog={catalog} item={item} />
             <span className="gear-copy">
+              {replacing ? <small>Toque para substituir</small> : null}
               <strong>{item.name}</strong>
               <em>{item.brand}</em>
               <small>{formatSize(item.width, item.height, unit)}</small>
